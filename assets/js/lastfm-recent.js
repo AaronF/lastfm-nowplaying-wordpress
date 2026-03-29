@@ -1,43 +1,40 @@
-var lfm_recent = {
+const lfm_recent = {
 	nowPlaying: function(){
-		return new Promise (function(resolve, reject) {
-			jQuery.ajax({
-				type : "post",
-				dataType : "json",
-				url : lastfm_recent.ajax_url,
-				data : {
-					action: "lastfm_currently_playing"
-				},
-				success: function(response) {
-					resolve(response);
-				}
-			 });
+		const body = new URLSearchParams({
+			action: "lastfm_currently_playing",
+			nonce:  lastfm_recent.nonce,
+		});
+
+		return fetch(lastfm_recent.ajax_url, {
+			method:  "POST",
+			headers: { "Content-Type": "application/x-www-form-urlencoded" },
+			body:    body.toString(),
+		}).then(function(response){
+			if(!response.ok) throw new Error("Request failed: " + response.status);
+			return response.json();
 		});
 	}
-}
+};
 
-window.addEventListener("load", function(e){
+window.addEventListener("load", function(){
 	function lfm_display_currently_playing(){
-		var currently_playing_outputs = document.querySelectorAll(".lfm_currently_playing");
-		if(currently_playing_outputs){
-			lfm_recent.nowPlaying().then(function(result){
-				for (let i = 0; i < currently_playing_outputs.length; i++) {
-					const currently_playing_output = currently_playing_outputs[i];
-					
-					if(result.elapsed_time != null){
-						currently_playing_output.innerHTML = result.name + " by " + result.artist + " - " + result.elapsed_time;
-					} else {
-						currently_playing_output.innerHTML = result.name + " by " + result.artist;
-					}
+		const currently_playing_outputs = document.querySelectorAll(".lfm_currently_playing");
+		if(!currently_playing_outputs.length) return;
+
+		lfm_recent.nowPlaying().then(function(result){
+			for(let i = 0; i < currently_playing_outputs.length; i++){
+				const el = currently_playing_outputs[i];
+				if(result.elapsed_time != null){
+					el.innerHTML = result.name + " by " + result.artist + " - " + result.elapsed_time;
+				} else {
+					el.innerHTML = result.name + " by " + result.artist;
 				}
-			}, function(error){
-				console.log(error);
-			});
-		}
+			}
+		}).catch(function(error){
+			console.error("Last.fm now playing error:", error);
+		});
 	}
 
 	lfm_display_currently_playing();
-	setInterval(() => {
-		lfm_display_currently_playing();
-	}, 90000);
+	setInterval(lfm_display_currently_playing, 90000);
 });

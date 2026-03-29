@@ -3,9 +3,9 @@
  * Plugin Name:			Last.fm recent
  * Plugin URI:			https://github.com/AaronF/lastfm-nowplaying-wordpress
  * Description:			Display your currently playing last.fm item via a shortcode
- * Version:				1.0.0
+ * Version:				1.1.0
  * Requires at least:	5.0
- * Requires PHP:		7.0
+ * Requires PHP:		7.4
  * Author:				Aaron Fisher
  * Author URI:			https://aaronfisher.net
  * Text Domain:			last-fm-recent
@@ -13,14 +13,18 @@
  */
 
 
-if(!class_exists("last_fm_recent")){
+if(!class_exists("lastFmRecent")){
 	class lastFmRecent {
-		static $instance = false;
-		private $base_api_url = "http://ws.audioscrobbler.com/2.0/";
+		private static $instance = false;
+		private $base_api_url = "https://ws.audioscrobbler.com/2.0/";
+		private $transient_key = "lfmrcnt_recent_tracks";
+		private $nonce_action = "lfmrcnt_ajax_nonce";
+		private $should_enqueue = false;
 
 		private function __construct(){
 			add_action('admin_init',	array($this, 'register_settings'));
 			add_action('init',			array($this, 'register_shortcodes'));
+			add_action('wp_footer',		array($this, 'maybe_enqueue_scripts'));
 
 			//Register front end ajax endpoints
 			add_action('wp_ajax_lastfm_currently_playing',			array($this, 'lfm_currently_playing_ajax'));
@@ -44,7 +48,9 @@ if(!class_exists("last_fm_recent")){
 				'general'
 			);
 
-			register_setting('general', 'lfmrcnt_settings_apikey');
+			register_setting('general', 'lfmrcnt_settings_apikey', array(
+				'sanitize_callback' => 'sanitize_text_field',
+			));
 			add_settings_field(
 				'lfmrcnt_settings_apikey',
 				'Last.fm API Key',
@@ -53,7 +59,9 @@ if(!class_exists("last_fm_recent")){
 				'lfmrcnt_settings_section'
 			);
 
-			register_setting('general', 'lfmrcnt_settings_profilename');
+			register_setting('general', 'lfmrcnt_settings_profilename', array(
+				'sanitize_callback' => 'sanitize_text_field',
+			));
 			add_settings_field(
 				'lfmrcnt_settings_profilename',
 				'Last.fm Profile Name',
@@ -66,7 +74,7 @@ if(!class_exists("last_fm_recent")){
 		public function lfmrcnt_settings_section_cb(){
 			//echo '<p>WPOrg Section Introduction.</p>';
 		}
-		
+
 		//Setting - Last.fm API key
 		public function lfmrcnt_settings_apikey_cb(){
 			$setting = get_option('lfmrcnt_settings_apikey');
@@ -92,47 +100,87 @@ if(!class_exists("last_fm_recent")){
 
 		//Shortcode - Display currently playing
 		public function lfm_currently_playing_shortcode(){
+			$this->should_enqueue = true;
+			return "<span class='lfm_currently_playing'>Loading...</span>";
+		}
+
+		/**
+		 * Enqueues scripts in wp_footer, but only if the shortcode was used on this page.
+		 */
+		public function maybe_enqueue_scripts(){
+			if(!$this->should_enqueue) return;
+
 			wp_enqueue_script('lastfm-recent-js',
 				plugins_url('/assets/js/lastfm-recent.js', __FILE__),
-				array('jquery')
+				array(),
+				'1.0.0',
+				true
 			);
 			wp_localize_script('lastfm-recent-js', 'lastfm_recent', array(
 				'ajax_url' => admin_url('admin-ajax.php'),
+				'nonce'    => wp_create_nonce($this->nonce_action),
 			));
-			echo "<span class='lfm_currently_playing'>Loading...</span>";
 		}
 
 
 
 		private function lfm_api_getrecenttracks(){
+			$cached = get_transient($this->transient_key);
+			if($cached !== false){
+				return $cached;
+			}
+
 			$api_key		= get_option('lfmrcnt_settings_apikey');
 			$profile_name	= get_option('lfmrcnt_settings_profilename');
 			if($api_key && $profile_name){
-				$body_string = "?method=user.getrecenttracks&user={$profile_name}&api_key={$api_key}&format=json";
+				$url = add_query_arg(array(
+					'method'  => 'user.getrecenttracks',
+					'user'    => rawurlencode($profile_name),
+					'api_key' => rawurlencode($api_key),
+					'format'  => 'json',
+				), $this->base_api_url);
 
-				$api_body = wp_remote_retrieve_body(wp_remote_get($this->base_api_url.$body_string));
+				$response = wp_remote_get($url);
 
-				return $api_body;
+				if(is_wp_error($response)){
+					return null;
+				}
+
+				$body = wp_remote_retrieve_body($response);
+				set_transient($this->transient_key, $body, 60);
+				return $body;
 			}
+
+			return null;
 		}
 
 		public function lfm_currently_playing_ajax(){
-			$recent_tracks = json_decode($this->lfm_api_getrecenttracks(), true);
+			check_ajax_referer($this->nonce_action, 'nonce');
+
+			$api_body = $this->lfm_api_getrecenttracks();
+
+			if($api_body === null){
+				wp_send_json_error(null, 503);
+				return;
+			}
+
+			$recent_tracks = json_decode($api_body, true);
 
 			if(!empty($recent_tracks["recenttracks"]["track"]) && count($recent_tracks["recenttracks"]["track"]) > 0){
 				$last_track = $recent_tracks["recenttracks"]["track"][0];
 				if(!empty($last_track)){
 					$response = array(
-						"name"			=> $last_track["name"],
-						"artist"		=> $last_track["artist"]["#text"],
+						"name"			=> sanitize_text_field($last_track["name"]),
+						"artist"		=> sanitize_text_field($last_track["artist"]["#text"]),
 						"elapsed_time"	=> (isset($last_track["date"]["uts"]) ? $this->get_elapsed_time((int)$last_track["date"]["uts"]) : null)
 					);
 
-					echo json_encode($response);
+					wp_send_json($response);
+					return;
 				}
 			}
 
-			die();
+			wp_send_json_error(null, 404);
 		}
 
 		/**
