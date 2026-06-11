@@ -2,6 +2,27 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.0] - 2026-06-11
+
+### Added
+- "♫ Currently listening to" vs "Last listened to" indicator, driven by Last.fm's `@attr.nowplaying` flag rather than inferring from a missing timestamp
+- Optional album art — a "Show Album Art" setting (Settings → General) renders the album thumbnail next to the track
+- Bundled front-end stylesheet (`assets/css/lastfm-recent.css`): the output now renders as a bordered, padded chip with a bold label inline with the album thumbnail. Uses neutral translucent tints so it stays legible on both light and dark backgrounds.
+
+### Fixed
+- Front-end assets (JS + CSS) are now cache-busted by their file modification time instead of a hardcoded `1.0.0`, so any edit changes the `?ver=` URL and browsers can't serve a stale copy
+- Front-end init no longer depends on the `window` `load` event — it runs on `readyState`/`DOMContentLoaded` instead, so the widget still initialises when an optimiser (e.g. LiteSpeed JS defer/delay) injects the script after `load` has already fired
+- Last.fm/HTTP error responses are no longer cached as if they were valid — the handler checks for HTTP 200 and rejects Last.fm error envelopes before caching, so a transient API error no longer sticks for the full cache window
+- Removed nonce verification from the AJAX handler to prevent 403 errors on cached pages. The nonce was being embedded in cached HTML and would become stale before the cache expired, causing all subsequent requests to fail with `-1`. The endpoint is read-only public data, so CSRF protection provides no meaningful security benefit here. The now-unused `$nonce_action` property was removed along with it.
+
+### Performance
+- API request now sends `limit=1` — only the most recent track is fetched instead of the default 50
+- Added a 30-second negative cache so an API outage triggers at most one outbound request per window instead of one per page view
+- Front-end polling pauses while the browser tab is hidden and refreshes on return
+
+### Changed
+- Render the output via DOM nodes (`textContent` / `createElement`) instead of `innerHTML` string concatenation, wrapping the label and track text in their own `.lfm_currently_playing_label` / `.lfm_currently_playing_track` elements for styling hooks
+
 ## [1.1.0] - 2026-03-29
 
 ### Fixed

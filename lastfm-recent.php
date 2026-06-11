@@ -3,7 +3,7 @@
  * Plugin Name:			Last.fm recent
  * Plugin URI:			https://github.com/AaronF/lastfm-nowplaying-wordpress
  * Description:			Display your currently playing last.fm item via a shortcode
- * Version:				1.1.0
+ * Version:				1.2.0
  * Requires at least:	5.0
  * Requires PHP:		7.4
  * Author:				Aaron Fisher
@@ -13,12 +13,15 @@
  */
 
 
+if(!defined('LFMRCNT_VERSION')){
+	define('LFMRCNT_VERSION', '1.2.0');
+}
+
 if(!class_exists("lastFmRecent")){
 	class lastFmRecent {
 		private static $instance = false;
 		private $base_api_url = "https://ws.audioscrobbler.com/2.0/";
 		private $transient_key = "lfmrcnt_recent_tracks";
-		private $nonce_action = "lfmrcnt_ajax_nonce";
 		private $should_enqueue = false;
 
 		private function __construct(){
@@ -69,6 +72,22 @@ if(!class_exists("lastFmRecent")){
 				'general',
 				'lfmrcnt_settings_section'
 			);
+
+			register_setting('general', 'lfmrcnt_settings_show_albumart', array(
+				'sanitize_callback' => array($this, 'sanitize_checkbox'),
+			));
+			add_settings_field(
+				'lfmrcnt_settings_show_albumart',
+				'Show Album Art',
+				array($this, 'lfmrcnt_settings_show_albumart_cb'),
+				'general',
+				'lfmrcnt_settings_section'
+			);
+		}
+
+		//Normalise a checkbox option to '1' (on) or '' (off)
+		public function sanitize_checkbox($value){
+			return !empty($value) ? '1' : '';
 		}
 
 		public function lfmrcnt_settings_section_cb(){
@@ -91,6 +110,17 @@ if(!class_exists("lastFmRecent")){
 			<?php
 		}
 
+		//Setting - Show album art alongside the track
+		public function lfmrcnt_settings_show_albumart_cb(){
+			$setting = get_option('lfmrcnt_settings_show_albumart');
+			?>
+			<label>
+				<input type="checkbox" name="lfmrcnt_settings_show_albumart" value="1" <?php checked('1', $setting); ?>>
+				Display the album thumbnail next to the track
+			</label>
+			<?php
+		}
+
 		/**
 		 * Register front-end shortcodes
 		 */
@@ -110,16 +140,30 @@ if(!class_exists("lastFmRecent")){
 		public function maybe_enqueue_scripts(){
 			if(!$this->should_enqueue) return;
 
+			wp_enqueue_style('lastfm-recent-css',
+				plugins_url('/assets/css/lastfm-recent.css', __FILE__),
+				array(),
+				$this->asset_version('/assets/css/lastfm-recent.css')
+			);
 			wp_enqueue_script('lastfm-recent-js',
 				plugins_url('/assets/js/lastfm-recent.js', __FILE__),
 				array(),
-				'1.0.0',
+				$this->asset_version('/assets/js/lastfm-recent.js'),
 				true
 			);
 			wp_localize_script('lastfm-recent-js', 'lastfm_recent', array(
 				'ajax_url' => admin_url('admin-ajax.php'),
-				'nonce'    => wp_create_nonce($this->nonce_action),
 			));
+		}
+
+		/**
+		 * Cache-busting version for a bundled asset: its file modification time,
+		 * so every edit changes the `?ver=` query string and browsers can't serve
+		 * a stale copy. Falls back to the plugin version if the file is missing.
+		 */
+		private function asset_version($relative_path){
+			$file = plugin_dir_path(__FILE__) . ltrim($relative_path, '/');
+			return file_exists($file) ? filemtime($file) : LFMRCNT_VERSION;
 		}
 
 
@@ -127,7 +171,8 @@ if(!class_exists("lastFmRecent")){
 		private function lfm_api_getrecenttracks(){
 			$cached = get_transient($this->transient_key);
 			if($cached !== false){
-				return $cached;
+				// Empty string is the negative-cache marker for a recent failure.
+				return $cached === '' ? null : $cached;
 			}
 
 			$api_key		= get_option('lfmrcnt_settings_apikey');
@@ -137,16 +182,27 @@ if(!class_exists("lastFmRecent")){
 					'method'  => 'user.getrecenttracks',
 					'user'    => rawurlencode($profile_name),
 					'api_key' => rawurlencode($api_key),
+					'limit'   => 1,
 					'format'  => 'json',
 				), $this->base_api_url);
 
 				$response = wp_remote_get($url);
 
 				if(is_wp_error($response)){
-					return null;
+					return $this->cache_api_failure();
 				}
 
+				$code = wp_remote_retrieve_response_code($response);
 				$body = wp_remote_retrieve_body($response);
+				$json = json_decode($body, true);
+
+				// Only cache a genuine tracks payload — never an HTTP error or a
+				// Last.fm error envelope (e.g. {"error":6,...}), which would
+				// otherwise be served to every visitor for the full cache window.
+				if($code !== 200 || isset($json['error']) || !isset($json['recenttracks'])){
+					return $this->cache_api_failure();
+				}
+
 				set_transient($this->transient_key, $body, 60);
 				return $body;
 			}
@@ -154,9 +210,13 @@ if(!class_exists("lastFmRecent")){
 			return null;
 		}
 
-		public function lfm_currently_playing_ajax(){
-			check_ajax_referer($this->nonce_action, 'nonce');
+		//Short-lived negative cache so an outage doesn't trigger an API call per page view
+		private function cache_api_failure(){
+			set_transient($this->transient_key, '', 30);
+			return null;
+		}
 
+		public function lfm_currently_playing_ajax(){
 			$api_body = $this->lfm_api_getrecenttracks();
 
 			if($api_body === null){
@@ -172,7 +232,9 @@ if(!class_exists("lastFmRecent")){
 					$response = array(
 						"name"			=> sanitize_text_field($last_track["name"]),
 						"artist"		=> sanitize_text_field($last_track["artist"]["#text"]),
-						"elapsed_time"	=> (isset($last_track["date"]["uts"]) ? $this->get_elapsed_time((int)$last_track["date"]["uts"]) : null)
+						"now_playing"	=> (isset($last_track["@attr"]["nowplaying"]) && $last_track["@attr"]["nowplaying"] === "true"),
+						"elapsed_time"	=> (isset($last_track["date"]["uts"]) ? $this->get_elapsed_time((int)$last_track["date"]["uts"]) : null),
+						"image"			=> $this->get_album_art($last_track),
 					);
 
 					wp_send_json($response);
@@ -181,6 +243,36 @@ if(!class_exists("lastFmRecent")){
 			}
 
 			wp_send_json_error(null, 404);
+		}
+
+		/**
+		 * Pick an album thumbnail URL for a track, or null.
+		 * Returns null when the album-art setting is off, the image array is
+		 * absent (the API sometimes omits it), or no usable URL is present.
+		 */
+		private function get_album_art($track){
+			if(get_option('lfmrcnt_settings_show_albumart') !== '1'){
+				return null;
+			}
+			if(empty($track["image"]) || !is_array($track["image"])){
+				return null;
+			}
+
+			$by_size = array();
+			foreach($track["image"] as $img){
+				if(!empty($img["#text"]) && isset($img["size"])){
+					$by_size[$img["size"]] = $img["#text"];
+				}
+			}
+
+			// Prefer medium, fall back through the other sizes.
+			foreach(array("medium", "large", "small", "extralarge") as $size){
+				if(!empty($by_size[$size])){
+					return esc_url_raw($by_size[$size]);
+				}
+			}
+
+			return null;
 		}
 
 		/**
