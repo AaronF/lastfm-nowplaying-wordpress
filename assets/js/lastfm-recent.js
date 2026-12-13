@@ -9,7 +9,7 @@ const lfm_recent = {
 			headers: { "Content-Type": "application/x-www-form-urlencoded" },
 			body:    body.toString(),
 		}).then(function(response){
-			if(response.status === 404) return null; // nothing scrobbled
+			if(response.status === 404) return null; // nothing playing (no scrobbles, or Last.fm down with no stored track)
 			if(!response.ok) throw new Error("Request failed: " + response.status);
 			return response.json();
 		});
@@ -54,11 +54,38 @@ function lfm_render(el, result){
 	el.appendChild(textWrap);
 }
 
+const lfm_poll_interval = 90000;	// 90s between polls while healthy
+const lfm_max_backoff = 900000;		// cap the failure backoff at 15 minutes
+
+const lfm_state = {
+	failures:		0,
+	has_track:		false,	// a track is currently rendered
+	in_flight:		false,
+	timer:			null,
+	next_poll_at:	0,
+};
+
+function lfm_schedule(delay){
+	clearTimeout(lfm_state.timer);
+	lfm_state.next_poll_at = Date.now() + delay;
+	lfm_state.timer = setTimeout(lfm_tick, delay);
+}
+
+// Doubles the wait after each consecutive failure: 3m, 6m, 12m, then 15m.
+function lfm_next_delay(){
+	if(!lfm_state.failures) return lfm_poll_interval;
+	return Math.min(lfm_poll_interval * Math.pow(2, lfm_state.failures), lfm_max_backoff);
+}
+
 function lfm_display_currently_playing(){
 	const currently_playing_outputs = document.querySelectorAll(".lfm_currently_playing");
-	if(!currently_playing_outputs.length) return;
+	if(!currently_playing_outputs.length || lfm_state.in_flight) return;
+
+	lfm_state.in_flight = true;
 
 	lfm_recent.nowPlaying().then(function(result){
+		lfm_state.failures = 0;
+		lfm_state.has_track = !!result;
 		for(let i = 0; i < currently_playing_outputs.length; i++){
 			const el = currently_playing_outputs[i];
 			if(!result){
@@ -68,22 +95,37 @@ function lfm_display_currently_playing(){
 			lfm_render(el, result);
 		}
 	}).catch(function(error){
-		// Leave any previously rendered track in place on a transient error.
+		lfm_state.failures++;
 		console.error("Last.fm now playing error:", error);
+		// Keep a track that is already showing; otherwise replace "Loading...".
+		if(lfm_state.has_track) return;
+		for(let i = 0; i < currently_playing_outputs.length; i++){
+			currently_playing_outputs[i].textContent = "Nothing playing right now";
+		}
+	}).then(function(){
+		lfm_state.in_flight = false;
+		lfm_schedule(lfm_next_delay());
 	});
+}
+
+function lfm_tick(){
+	// Don't poll while the tab is in the background; check again later.
+	if(document.hidden){
+		lfm_schedule(lfm_next_delay());
+		return;
+	}
+	lfm_display_currently_playing();
 }
 
 function lfm_init(){
 	lfm_display_currently_playing();
-	setInterval(function(){
-		// Don't poll while the tab is in the background.
-		if(document.hidden) return;
-		lfm_display_currently_playing();
-	}, 90000);
 
-	// Refresh promptly when the user returns to a backgrounded tab.
+	// Refresh promptly when the user returns to a backgrounded tab,
+	// unless we're backing off after failures and the wait isn't over.
 	document.addEventListener("visibilitychange", function(){
-		if(!document.hidden) lfm_display_currently_playing();
+		if(document.hidden) return;
+		if(lfm_state.failures && Date.now() < lfm_state.next_poll_at) return;
+		lfm_display_currently_playing();
 	});
 }
 

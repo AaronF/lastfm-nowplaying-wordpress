@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.1] - 2026-12-13
+
+### Fixed
+- The AJAX endpoint no longer returns HTTP 503 when Last.fm can't be reached. It now serves the last good track (with `now_playing: false`), or a 404 ("Nothing playing right now") if no track has been stored yet
+- The widget no longer stays on "Loading..." after a failed request: it shows "Nothing playing right now", or keeps the track already on screen
+- A single track returned by Last.fm as a bare object (not a list) is now handled
+
+### Changed
+- `wp_remote_get` now uses an explicit 10-second timeout
+- The transient now stores the normalised track (key `lfmrcnt_latest_track`) instead of the raw API body; the last good track is kept in the `lfmrcnt_last_good_track` option
+- Front-end polling backs off after consecutive failures (3m, 6m, 12m, capped at 15m) and resets to 90s on success; overlapping requests are skipped
+
+### Added
+- The most recent Last.fm failure reason is stored in `lfmrcnt_last_api_error` and shown under Settings → General → Last.fm Settings. Failures are also written to the PHP error log (temporary, until the cause is confirmed)
+
 ## [1.2.0] - 2026-06-11
 
 ### Added

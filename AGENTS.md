@@ -25,16 +25,17 @@ Stored as WordPress options, editable at **Settings → General**:
 1. Shortcode sets `$should_enqueue = true` and returns the `<span>`.
 2. `wp_footer` hook fires `maybe_enqueue_scripts()` — only loads the JS/CSS if the shortcode was on the page. Assets are versioned by `filemtime()` (via `asset_version()`) so every edit changes the `?ver=` URL and busts the browser cache.
 3. `wp_localize_script` passes `ajax_url` to the JS.
-4. JS (`assets/js/lastfm-recent.js`) calls the AJAX endpoint via `fetch()`, then builds DOM nodes (album art `<img>` + text) into the span(s). It skips polling while the tab is hidden.
-5. PHP AJAX handler (`lfm_currently_playing_ajax`) calls `lfm_api_getrecenttracks()` and returns JSON via `wp_send_json()`. The endpoint is public read-only data, so there is no nonce (removed in 1.1.1 to avoid stale-nonce 403s on cached pages).
-6. `lfm_api_getrecenttracks()` checks a 60-second transient (`lfmrcnt_recent_tracks`) before hitting the Last.fm API. It requests `limit=1`, validates the response (HTTP 200, no Last.fm error envelope) before caching, and writes a 30-second negative cache (empty-string marker) on failure so an outage can't trigger one API call per page view.
+4. JS (`assets/js/lastfm-recent.js`) calls the AJAX endpoint via `fetch()`, then builds DOM nodes (album art `<img>` + text) into the span(s). It polls every 90s via a `setTimeout` chain, skips polling while the tab is hidden, and backs off after consecutive failures (3m, 6m, 12m, capped at 15m). A 404 or any failure with no track on screen shows "Nothing playing right now"; a failure keeps a track that is already showing.
+5. PHP AJAX handler (`lfm_currently_playing_ajax`) calls `get_latest_track()` and returns JSON via `wp_send_json()`: 200 with `name`, `artist`, `now_playing`, `elapsed_time`, `image`; on a Last.fm failure it serves the last good track with `now_playing: false`; 404 when there are no scrobbles or nothing is stored yet. It never returns 503. The endpoint is public read-only data, so there is no nonce (removed in 1.1.1 to avoid stale-nonce 403s on cached pages).
+6. `get_latest_track()` checks the transient (`lfmrcnt_latest_track`) before calling `fetch_latest_track()`, which requests `limit=1` with a 10s timeout and validates the response (HTTP 200, no Last.fm error envelope). The transient holds a normalised result (`status` = `ok` / `empty` / `error`): 60s for success or empty, 30s for errors, so an outage can't trigger one API call per page view. Each success also updates the `lfmrcnt_last_good_track` option. Each failure goes through `api_failure()`, which stores the reason (API key redacted) in `lfmrcnt_last_api_error`, shown under Settings → General, and writes it to the PHP error log (temporary diagnostic).
 
 ## Key Identifiers
 
 - **Class:** `lastFmRecent` (singleton via `getInstance()`)
 - **Version constant:** `LFMRCNT_VERSION` (plugin version; asset cache-busting uses `filemtime()` instead, with this as a fallback)
 - **AJAX action:** `lastfm_currently_playing`
-- **Transient key:** `lfmrcnt_recent_tracks` (TTL: 60s success / 30s failure; empty string = negative-cache marker)
+- **Transient key:** `lfmrcnt_latest_track` (TTL: 60s success or empty / 30s failure)
+- **Options:** `lfmrcnt_last_good_track` (fallback track, not autoloaded), `lfmrcnt_last_api_error` (last failure time + reason, not autoloaded)
 - **Script handle:** `lastfm-recent-js`
 - **Style handle:** `lastfm-recent-css` (`assets/css/lastfm-recent.css` — chip surround, bold `.lfm_currently_playing_label`, `.lfm_currently_playing_track`, `.lfm_currently_playing_art`)
 
