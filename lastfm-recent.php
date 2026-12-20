@@ -3,7 +3,7 @@
  * Plugin Name:			Last.fm recent
  * Plugin URI:			https://github.com/AaronF/lastfm-nowplaying-wordpress
  * Description:			Display your currently playing last.fm item via a shortcode
- * Version:				1.2.1
+ * Version:				1.2.2
  * Requires at least:	5.0
  * Requires PHP:		7.4
  * Author:				Aaron Fisher
@@ -14,7 +14,7 @@
 
 
 if(!defined('LFMRCNT_VERSION')){
-	define('LFMRCNT_VERSION', '1.2.1');
+	define('LFMRCNT_VERSION', '1.2.2');
 }
 
 if(!class_exists("lastFmRecent")){

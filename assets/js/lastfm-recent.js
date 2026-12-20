@@ -117,7 +117,21 @@ function lfm_tick(){
 	lfm_display_currently_playing();
 }
 
+// Crawlers and headless browsers render the page but have no use for the widget.
+// Every request it makes is an uncacheable call that starts all of WordPress, so
+// skip it for them, and hide the span so "Loading..." isn't what they index.
+// `bot` must be followed by punctuation so phones such as "CUBOT" aren't caught.
+const lfm_bot_pattern = /bot[\/;)\-]|crawl|spider|lighthouse|HeadlessChrome|facebookexternalhit/i;
+
 function lfm_init(){
+	if(lfm_bot_pattern.test(navigator.userAgent)){
+		const outputs = document.querySelectorAll(".lfm_currently_playing");
+		for(let i = 0; i < outputs.length; i++){
+			outputs[i].style.display = "none";
+		}
+		return;
+	}
+
 	lfm_display_currently_playing();
 
 	// Refresh promptly when the user returns to a backgrounded tab,

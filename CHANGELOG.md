@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.2] - 2026-12-20
+
+### Performance
+- The widget no longer runs for crawlers and headless browsers (Googlebot, Bingbot, Lighthouse and the like, detected from the user agent). Each widget request is an uncacheable call that starts all of WordPress, and search engines triggered one every time they rendered a page. For them the `<span>` is hidden instead, so "Loading..." is not what gets indexed
+
 ## [1.2.1] - 2026-12-13
 
 ### Fixed
